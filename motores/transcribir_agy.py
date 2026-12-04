@@ -2060,6 +2060,13 @@ _USAGE_GEMINI_BLOCK_RE = re.compile(
     re.IGNORECASE | re.DOTALL)
 _USAGE_WEEKLY_LABEL_RE = re.compile(r"Weekly\s+Limit", re.IGNORECASE)
 _USAGE_5H_LABEL_RE     = re.compile(r"Five\s+Hour\s+Limit", re.IGNORECASE)
+# Con la weekly agotada el TUI no pinta barra en el bloque 5h sino «Disabled: You have hit your
+# weekly limit, the 5-hour limit does not currently apply. …» (visto desde 2026-07-09). Es un
+# estado legítimo: la 5h no aplica → h5 queda None SIN nota de falla (si no, la alarma de
+# lecturas rotas de prensa, notas_parser, salta con cada cuenta agotada; caso 2026-12-04).
+_USAGE_5H_DISABLED_RE  = re.compile(
+    r"Disabled:.*?weekly\s+limit.*?5-hour\s+limit\s+does\s+not\s+(?:currently\s+)?apply",
+    re.IGNORECASE | re.DOTALL)
 _USAGE_ACCOUNT_RE      = re.compile(
     r"Account:\s*(?P<email>[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})",
     re.IGNORECASE)
@@ -2266,7 +2273,10 @@ def parsear_usage_screen(snapshot: str) -> dict:
         out["h5_pct_usado"] = h5_pct
         out["h5_reset_seg"] = h5_reset
         if h5_pct is None:
-            out["parser_notes"].append("h5_segmento_no_parseado")
+            if _USAGE_5H_DISABLED_RE.search(bloque[ini:]):
+                out["h5_no_aplica"] = True   # weekly agotada: la 5h no rige (no es falla)
+            else:
+                out["parser_notes"].append("h5_segmento_no_parseado")
     else:
         out["parser_notes"].append("h5_label_no_encontrado")
 
