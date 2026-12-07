@@ -2162,6 +2162,57 @@ def _pide_aceptar_terminos(snapshot: str) -> bool:
     return bool(snapshot) and _TUI_TERMINOS_RE.search(snapshot) is not None
 
 
+# ── Onboarding local de agy (v58, 2026-12-07) ─────────────────────────────────
+# agy guarda «onboarding hecho» en <HOME>/.gemini/antigravity-cli/cache/
+# onboarding.json. Si ese archivo está dañado, el TUI arranca el asistente de
+# primera vez: «Choose your color scheme» → «Terms of Service & Data Use». El
+# modo `-p` no lo muestra (las transcripciones siguen) y cae sólo el /usage.
+# Caso: PC TOMAS, HOME aislado E:\prensa_runtime\agy_home\default, el archivo
+# quedó con 111 bytes NUL el 2026-12-07 03:15 (escritura de agy cortada; NTFS
+# reserva el tamaño antes de volcar el contenido) → /usage fallido 12:49. En el
+# HOME real del usuario el archivo estaba sano, así que `agy` a mano no lo
+# reproducía. Reparar SÓLO el archivo que existe y no parsea: uno ausente es un
+# HOME que nunca hizo el onboarding, y eso lo decide una persona.
+_ONBOARDING_OK = {
+    "consumerOnboardingComplete": True,
+    "enterpriseOnboardingComplete": False,
+    "onboardingComplete": True,
+}
+_TUI_ASISTENTE_RE = re.compile(r"Choose\s+your\s+color\s+scheme", re.IGNORECASE)
+
+
+def _pantalla_de_onboarding(snapshot: str) -> bool:
+    """True si la pantalla es un paso del asistente de primera vez de agy
+    (paleta de colores o Términos): tipear ahí elige opciones, no corre nada."""
+    return bool(snapshot) and (_TUI_TERMINOS_RE.search(snapshot) is not None
+                               or _TUI_ASISTENTE_RE.search(snapshot) is not None)
+
+
+def reparar_onboarding_agy(home_dir: Optional[Path]) -> Optional[str]:
+    """Si `cache/onboarding.json` del HOME que usará agy existe pero no es JSON
+    válido (p. ej. lleno de NUL), lo reescribe con el estado «onboarding hecho».
+    Devuelve un mensaje si reparó, None si no hizo nada. Nunca lanza."""
+    try:
+        base = home_dir if home_dir is not None else Path(
+            os.environ.get("USERPROFILE") or str(Path.home()))
+        p = base / ".gemini" / "antigravity-cli" / "cache" / "onboarding.json"
+        if not p.is_file():
+            return None
+        crudo = p.read_bytes()
+        try:
+            json.loads(crudo.decode("utf-8"))
+            return None  # parsea: sea lo que sea, lo escribió agy
+        except (UnicodeDecodeError, ValueError):
+            pass
+        tmp = p.with_name(p.name + ".reparando")
+        tmp.write_bytes(json.dumps(_ONBOARDING_OK, indent=2).encode("utf-8"))
+        os.replace(tmp, p)
+        n_nul = crudo.count(b"\x00")
+        return (f"onboarding.json dañado ({len(crudo)} bytes, {n_nul} NUL) reparado en {p}")
+    except Exception as e:  # noqa: BLE001 — best effort, no frena el job
+        return f"WARN reparar_onboarding_agy: {e}"
+
+
 def _hay_bloque_gemini(snapshot: str) -> bool:
     """True si la pantalla trae el bloque GEMINI MODELS — el contenido que el
     /usage tiene que haber dejado. Se usa para decidir si vale reintentar."""
@@ -2640,6 +2691,10 @@ def main_usage(args, t0_total: float) -> int:
         env["USERPROFILE"] = str(home_dir)
         env["HOME"] = str(home_dir)
 
+    _rep = reparar_onboarding_agy(home_dir)
+    if _rep:
+        sys.stderr.write(f"[agy-usage] {_rep}\n")
+
     # NO llamamos _limpiar_estado_agy NI _stagear_en_scratch. Justificación:
     # (1) /usage no necesita @imagen.jpg ni @prompt.md; vaciar el scratch lo
     # único que haría es destruir el estado de la próxima transcripción real
@@ -2668,7 +2723,7 @@ def main_usage(args, t0_total: float) -> int:
         respuesta_ok_fn=_hay_bloque_gemini,
         max_intentos=USAGE_MAX_INTENTOS_CMD,
         verbose=True,
-        abortar_fn=_pide_aceptar_terminos,
+        abortar_fn=_pantalla_de_onboarding,
     )
 
     # Si el subprocess de agy NO cerró solo, agy quedó vivo (TUI esperando otro
@@ -2717,7 +2772,11 @@ def main_usage(args, t0_total: float) -> int:
     # chequeo entero durante 2 días con la pantalla lista y legible).
     veredicto_ok = gemini_ok and weekly_ok
     if not veredicto_ok:
-        if not gemini_ok and _pide_aceptar_terminos(cap.get("snapshot") or ""):
+        if not gemini_ok and _TUI_ASISTENTE_RE.search(cap.get("snapshot") or ""):
+            error_msg = ("agy_onboarding_pendiente: el TUI de agy abrió el asistente de primera vez "
+                         "(«Choose your color scheme»); revisar <HOME>/.gemini/antigravity-cli/cache/"
+                         f"onboarding.json del HOME del slot (estado={cap.get('estado')})")
+        elif not gemini_ok and _pide_aceptar_terminos(cap.get("snapshot") or ""):
             error_msg = ("agy_pide_aceptar_terminos: el TUI de agy muestra el diálogo «Terms of Service & "
                          "Data Use»; alguien tiene que correr `agy` en esa máquina y aceptarlo "
                          f"(estado={cap.get('estado')})")
@@ -5815,6 +5874,10 @@ def main() -> int:
         env = dict(_os.environ)
         env["USERPROFILE"] = str(home_dir)
         env["HOME"] = str(home_dir)
+
+    _rep = reparar_onboarding_agy(home_dir)
+    if _rep:
+        sys.stderr.write(f"[agy] {_rep}\n")
 
     # ── Comando agy: -i (interactivo, TUI) o -p (print, no-interactivo) ──
     # cmd_mode='print' (-p): agy imprime el markdown CRUDO del modelo y cierra solo
